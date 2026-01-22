@@ -17,6 +17,259 @@ This project implements:
   - MySQL: Read Database
   - PostgreSQL: Alternative Read Database for replay scenarios
 
+### High-Level Architecture
+
+```mermaid
+graph TB
+    subgraph "Client Layer"
+        Client[Client Applications]
+    end
+    
+    subgraph "Order Service"
+        API[REST API Controllers]
+        Mediator[Mediator Pattern]
+        CH[Command Handlers]
+        QH[Query Handlers]
+        Domain[Domain Layer<br/>Order Aggregate]
+    end
+    
+    subgraph "Event Store"
+        MongoDB[(MongoDB<br/>Event Store)]
+    end
+    
+    subgraph "Message Bus"
+        Kafka[Apache Kafka<br/>order-events Topic]
+        ZK[Zookeeper]
+    end
+    
+    subgraph "Read Databases"
+        MySQL[(MySQL<br/>Read Database)]
+        PostgreSQL[(PostgreSQL<br/>Read Database)]
+    end
+    
+    subgraph "Event Processing"
+        Consumer[Kafka Consumer<br/>EventConsumer]
+        Replay[Event Replay Service]
+    end
+    
+    Client -->|HTTP Requests| API
+    API -->|Commands| Mediator
+    API -->|Queries| Mediator
+    Mediator -->|Route| CH
+    Mediator -->|Route| QH
+    CH -->|Load/Replay Events| MongoDB
+    CH -->|Save Events| MongoDB
+    CH -->|Publish Events| Kafka
+    QH -->|Read| MySQL
+    Kafka -->|Consume Events| Consumer
+    Consumer -->|Update| MySQL
+    Consumer -->|Update| PostgreSQL
+    Replay -->|Read Events| MongoDB
+    Replay -->|Recreate State| MySQL
+    Replay -->|Recreate State| PostgreSQL
+    Kafka -.->|Coordinate| ZK
+    
+    style MongoDB fill:#4ECDC4
+    style MySQL fill:#95E1D3
+    style PostgreSQL fill:#95E1D3
+    style Kafka fill:#FFD93D
+    style Domain fill:#FF6B6B
+```
+
+### Low-Level Design
+
+```mermaid
+graph TB
+    subgraph "Presentation Layer"
+        CC[OrderCommandController]
+        QC[OrderQueryController]
+        RC[ReplayController]
+    end
+    
+    subgraph "Application Layer"
+        Med[Mediator]
+        subgraph "Commands"
+            CCH[CreateOrderCommandHandler]
+            ACH[AddOrderItemCommandHandler]
+            RCH[RemoveOrderItemCommandHandler]
+            COCH[ConfirmOrderCommandHandler]
+            SCH[ShipOrderCommandHandler]
+            CANCH[CancelOrderCommandHandler]
+        end
+        subgraph "Queries"
+            GOH[GetOrderQueryHandler]
+            GAOH[GetAllOrdersQueryHandler]
+            GOCBH[GetOrdersByCustomerQueryHandler]
+        end
+        ERS[EventReplayService]
+    end
+    
+    subgraph "Domain Layer"
+        Order[Order Aggregate]
+        Events[Domain Events<br/>OrderCreatedEvent<br/>OrderItemAddedEvent<br/>OrderConfirmedEvent<br/>etc.]
+    end
+    
+    subgraph "Infrastructure Layer"
+        subgraph "Event Store"
+            ESR[EventStoreRepository]
+            ES[(MongoDB<br/>Event Store)]
+        end
+        subgraph "Kafka"
+            EP[EventPublisher]
+            EC[EventConsumer]
+            KT[Kafka Topic<br/>order-events]
+        end
+        subgraph "Read Models"
+            ORMR[OrderReadModelRepository<br/>MySQL]
+            ORMRPG[OrderReadModelRepositoryPg<br/>PostgreSQL]
+            RMDB[(MySQL)]
+            RMDBPG[(PostgreSQL)]
+        end
+    end
+    
+    CC -->|send| Med
+    QC -->|query| Med
+    RC -->|replay| ERS
+    
+    Med -->|dispatch| CCH
+    Med -->|dispatch| ACH
+    Med -->|dispatch| RCH
+    Med -->|dispatch| COCH
+    Med -->|dispatch| SCH
+    Med -->|dispatch| CANCH
+    Med -->|dispatch| GOH
+    Med -->|dispatch| GAOH
+    Med -->|dispatch| GOCBH
+    
+    CCH -->|create| Order
+    ACH -->|load events| ESR
+    ACH -->|replay| Order
+    ACH -->|addItem| Order
+    RCH -->|load events| ESR
+    RCH -->|replay| Order
+    RCH -->|removeItem| Order
+    COCH -->|load events| ESR
+    COCH -->|replay| Order
+    COCH -->|confirm| Order
+    SCH -->|load events| ESR
+    SCH -->|replay| Order
+    SCH -->|ship| Order
+    CANCH -->|load events| ESR
+    CANCH -->|replay| Order
+    CANCH -->|cancel| Order
+    
+    Order -->|raise| Events
+    CCH -->|save events| ESR
+    ACH -->|save events| ESR
+    RCH -->|save events| ESR
+    COCH -->|save events| ESR
+    SCH -->|save events| ESR
+    CANCH -->|save events| ESR
+    
+    ESR -->|persist| ES
+    ESR -->|load| ES
+    
+    CCH -->|publish| EP
+    ACH -->|publish| EP
+    RCH -->|publish| EP
+    COCH -->|publish| EP
+    SCH -->|publish| EP
+    CANCH -->|publish| EP
+    
+    EP -->|send| KT
+    KT -->|consume| EC
+    
+    EC -->|handle OrderCreatedEvent| ORMR
+    EC -->|handle OrderCreatedEvent| ORMRPG
+    EC -->|handle OrderItemAddedEvent| ORMR
+    EC -->|handle OrderItemAddedEvent| ORMRPG
+    EC -->|handle OrderItemRemovedEvent| ORMR
+    EC -->|handle OrderItemRemovedEvent| ORMRPG
+    EC -->|handle OrderConfirmedEvent| ORMR
+    EC -->|handle OrderConfirmedEvent| ORMRPG
+    EC -->|handle OrderShippedEvent| ORMR
+    EC -->|handle OrderShippedEvent| ORMRPG
+    EC -->|handle OrderCancelledEvent| ORMR
+    EC -->|handle OrderCancelledEvent| ORMRPG
+    
+    ORMR -->|save/update| RMDB
+    ORMRPG -->|save/update| RMDBPG
+    
+    GOH -->|read| ORMR
+    GAOH -->|read| ORMR
+    GOCBH -->|read| ORMR
+    
+    ERS -->|load all events| ESR
+    ERS -->|replay aggregate| Order
+    ERS -->|recreate| ORMR
+    ERS -->|recreate| ORMRPG
+    
+    style Order fill:#FF6B6B
+    style Events fill:#FF6B6B
+    style ES fill:#4ECDC4
+    style RMDB fill:#95E1D3
+    style RMDBPG fill:#95E1D3
+    style KT fill:#FFD93D
+    style Med fill:#A8E6CF
+```
+
+### Data Flow Diagram
+
+```mermaid
+sequenceDiagram
+    participant Client
+    participant Controller
+    participant Mediator
+    participant CommandHandler
+    participant Order
+    participant EventStore
+    participant Kafka
+    participant Consumer
+    participant ReadDB
+
+    Note over Client,ReadDB: Write Path (Command)
+    Client->>Controller: POST /api/orders
+    Controller->>Mediator: send(CreateOrderCommand)
+    Mediator->>CommandHandler: handle(command)
+    CommandHandler->>Order: create(orderId, customerId)
+    Order-->>Order: raise OrderCreatedEvent
+    CommandHandler->>EventStore: saveEvents(events, version)
+    EventStore-->>EventStore: Check version (OCC)
+    EventStore->>EventStore: Persist events
+    CommandHandler->>Kafka: publish(OrderCreatedEvent)
+    Kafka-->>Kafka: Store in topic
+    CommandHandler-->>Controller: orderId
+    Controller-->>Client: 201 Created
+
+    Note over Client,ReadDB: Read Path (Query)
+    Client->>Controller: GET /api/orders/{id}
+    Controller->>Mediator: query(GetOrderQuery)
+    Mediator->>QueryHandler: handle(query)
+    QueryHandler->>ReadDB: findById(orderId)
+    ReadDB-->>QueryHandler: OrderReadModel
+    QueryHandler-->>Controller: OrderReadModel
+    Controller-->>Client: 200 OK
+
+    Note over Client,ReadDB: Event Consumption Path
+    Kafka->>Consumer: consume(OrderCreatedEvent)
+    Consumer->>ReadDB: save(OrderReadModel)
+    ReadDB-->>Consumer: saved
+    Consumer->>Kafka: commit offset
+
+    Note over Client,ReadDB: Replay Path
+    Client->>Controller: POST /api/replay/mysql
+    Controller->>ReplayService: replayToMySQL()
+    ReplayService->>EventStore: getAllEvents()
+    EventStore-->>ReplayService: List<DomainEvent>
+    loop For each aggregate
+        ReplayService->>Order: replay(events)
+        Order-->>ReplayService: Order state
+        ReplayService->>ReadDB: save(OrderReadModel)
+    end
+    ReplayService-->>Controller: Success
+    Controller-->>Client: 200 OK
+```
+
 ## Features
 
 1. **Event Store in MongoDB** - All domain events are persisted
