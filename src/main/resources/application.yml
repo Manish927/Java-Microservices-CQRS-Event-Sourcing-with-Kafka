@@ -34,19 +34,25 @@ spring:
       password: postgrespassword
       driver-class-name: org.postgresql.Driver
 
-  # Kafka Configuration
+  # Kafka Configuration - Exactly-Once Semantics (One Message Policy)
   kafka:
     bootstrap-servers: localhost:9092
     producer:
       key-serializer: org.apache.kafka.common.serialization.StringSerializer
       value-serializer: org.springframework.kafka.support.serializer.JsonSerializer
       acks: all
-      retries: 3
+      retries: 2147483647  # Integer.MAX_VALUE for idempotent producer
+      enable-idempotence: true
+      max-in-flight-requests-per-connection: 1
+      transactional-id: order-service-producer
     consumer:
       group-id: order-service-group
       key-deserializer: org.apache.kafka.common.serialization.StringDeserializer
       value-deserializer: org.springframework.kafka.support.serializer.JsonDeserializer
       auto-offset-reset: earliest
+      enable-auto-commit: false  # Manual offset management for exactly-once
+      max-poll-records: 1  # Process one message at a time
+      isolation-level: read_committed  # Read only committed messages
       properties:
         spring.json.trusted.packages: "*"
         spring.json.type.mapping: "*"

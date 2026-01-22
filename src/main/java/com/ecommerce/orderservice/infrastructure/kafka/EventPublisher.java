@@ -20,8 +20,12 @@ public class EventPublisher {
     public void publish(DomainEvent event) {
         try {
             String key = event.getClass().getSimpleName();
-            kafkaTemplate.send(TOPIC, key, event);
-            logger.info("Published event {} to topic {}", event.getClass().getSimpleName(), TOPIC);
+            // Execute in transaction for exactly-once delivery
+            kafkaTemplate.executeInTransaction(operations -> {
+                operations.send(TOPIC, key, event);
+                logger.info("Published event {} to topic {} (transactional)", event.getClass().getSimpleName(), TOPIC);
+                return true;
+            });
         } catch (Exception e) {
             logger.error("Failed to publish event to Kafka", e);
             throw new RuntimeException("Failed to publish event", e);

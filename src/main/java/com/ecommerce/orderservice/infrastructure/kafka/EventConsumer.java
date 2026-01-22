@@ -25,8 +25,8 @@ public class EventConsumer {
         this.orderReadModelRepositoryPg = orderReadModelRepositoryPg;
     }
 
-    @KafkaListener(topics = "order-events", groupId = "order-service-group")
-    @Transactional
+    @KafkaListener(topics = "order-events", groupId = "order-service-group", 
+                   containerFactory = "kafkaListenerContainerFactory")
     public void consumeEvent(DomainEvent event) {
         logger.info("Consuming event: {}", event.getClass().getSimpleName());
         
